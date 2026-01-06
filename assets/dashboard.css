@@ -1,0 +1,187 @@
+/* Dashboard layout inspired by the provided PowerBI screenshot */
+
+:root {
+  --bg: #eef1f4;
+  --card: #ffffff;
+  --ink: #1f2a37;
+  --muted: #6b7280;
+  --border: #d1d5db;
+  --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.1);
+  --radius: 12px;
+}
+
+body {
+  background: var(--bg);
+}
+
+.page {
+  max-width: 1350px;
+  margin: 0 auto;
+  padding: 14px 18px 22px;
+  font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji",
+    "Segoe UI Emoji";
+  color: var(--ink);
+}
+
+.header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.title {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.strip {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.strip-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 8px 10px;
+  text-align: center;
+}
+
+.strip-label {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.1;
+}
+
+.strip-value {
+  font-size: 18px;
+  font-weight: 800;
+  margin-top: 4px;
+}
+
+.filter-ribbon {
+  background: #e8edf2;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  padding: 12px 12px 10px;
+  margin-bottom: 10px;
+}
+
+.filters-grid {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1fr 1fr 1fr 1fr;
+  gap: 10px;
+  align-items: end;
+}
+
+.filter-box {
+  min-width: 0;
+}
+
+.filter-label {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 0 0 4px;
+}
+
+.kpis {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  padding: 12px;
+  margin-bottom: 10px;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 10px;
+}
+
+.kpi-tile {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: #f8fafc;
+  padding: 10px 12px;
+  text-align: center;
+}
+
+.kpi-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #111827;
+  margin-bottom: 6px;
+}
+
+.kpi-number {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.kpi-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.charts-grid {
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr 0.95fr 1.05fr;
+  grid-template-areas: "trend physician reg lwbs";
+  gap: 10px;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  padding: 8px 10px 6px;
+  min-width: 0;
+}
+
+.card-title {
+  font-size: 14px;
+  font-weight: 800;
+  margin: 4px 2px 6px;
+}
+
+.trend {
+  grid-area: trend;
+}
+.physician {
+  grid-area: physician;
+}
+.reg {
+  grid-area: reg;
+}
+.lwbs {
+  grid-area: lwbs;
+}
+
+@media (max-width: 1200px) {
+  .filters-grid {
+    grid-template-columns: 1fr 1fr 1fr;
+  }
+  .kpi-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .charts-grid {
+    grid-template-columns: 1fr;
+    grid-template-areas:
+      "trend"
+      "physician"
+      "reg"
+      "lwbs";
+  }
+}
+
