@@ -1,324 +1,501 @@
-#!/usr/bin/env python
-# coding: utf-8
+from __future__ import annotations
 
-# In[1]:
-
+import math
+from typing import Any
 
 import dash
-from dash import dcc, html, dash_table
+from dash import dcc, html
+from dash.dependencies import Input, Output
 import plotly.express as px
 import plotly.graph_objects as go
 import pandas as pd
-import numpy as np
-from dash.dependencies import Input, Output
 
-# Sample data (replace with your real data later)
-dates = pd.date_range(start='2025-03-01', end='2025-03-12', freq='H')
-zones = ['Adults B1', 'Pediatrics', 'Protocol', 'UCC']
-acuities = ['ESI1', 'ESI2', 'ESI3', 'ESI4', 'ESI5']
-dispositions = ['Admitted', 'Discharged']
-np.random.seed(42)
-sample_data = pd.DataFrame({
-    'date': np.tile(dates, len(zones)),
-    'zone': np.repeat(zones, len(dates)),
-    'acuity': np.random.choice(acuities, len(dates) * len(zones)),
-    'disposition': np.random.choice(dispositions, len(dates) * len(zones)),
-    'length_of_stay': np.random.normal(180, 60, len(dates) * len(zones)),  # in minutes
-    'door_to_doc': np.random.normal(20, 10, len(dates) * len(zones)),
-    'doc_to_dispo': np.random.normal(150, 50, len(dates) * len(zones)),
-    'boarding_time': np.random.normal(60, 30, len(dates) * len(zones)) * (np.random.choice([0, 1], len(dates) * len(zones), p=[0.5, 0.5])),  # 0 for discharged
-    'lwbs': np.random.choice([0, 1], len(dates) * len(zones), p=[0.9, 0.1]),  # 0 = stayed, 1 = left
-    'revisit_72h': np.random.choice([0, 1], len(dates) * len(zones), p=[0.95, 0.05])  # 0 = no revisit
-})
+from ed_metrics import EdConfig, load_ed_data, prepare_ed_df
 
-# Initialize the app
-app = dash.Dash(__name__, external_stylesheets=['https://codepen.io/chriddyp/pen/bWLwgP.css'])
-app.title = "KFSHRC-R Emergency Department Dashboard"
 
-# Function to create KPI boxes
-def create_kpi_boxes(total_visits, avg_los, avg_door_to_doc, avg_doc_to_dispo, avg_boarding_time, lwbs_rate, revisit_rate):
+CFG = EdConfig()
+RAW = load_ed_data()
+DF = prepare_ed_df(RAW, CFG)
+
+
+def _fmt_int(v: float | int | None) -> str:
+    if v is None or (isinstance(v, float) and (math.isnan(v) or math.isinf(v))):
+        return "—"
+    return f"{int(round(v)):,}"
+
+
+def _fmt_num(v: float | int | None, digits: int = 2) -> str:
+    if v is None or (isinstance(v, float) and (math.isnan(v) or math.isinf(v))):
+        return "—"
+    return f"{v:.{digits}f}"
+
+
+def _fmt_pct(v: float | int | None, digits: int = 2) -> str:
+    if v is None or (isinstance(v, float) and (math.isnan(v) or math.isinf(v))):
+        return "—"
+    return f"{v:.{digits}f}%"
+
+
+def _empty_fig(title: str) -> go.Figure:
+    fig = go.Figure()
+    fig.update_layout(
+        title=title,
+        template="plotly_white",
+        margin=dict(l=10, r=10, t=40, b=10),
+        height=260,
+    )
+    fig.add_annotation(
+        text="No data for current filters",
+        x=0.5,
+        y=0.5,
+        xref="paper",
+        yref="paper",
+        showarrow=False,
+        font=dict(color="#6b7280"),
+    )
+    return fig
+
+
+def _options_from_col(df: pd.DataFrame, col: str) -> list[dict[str, Any]]:
+    if col not in df.columns:
+        return []
+    vals = (
+        df[col]
+        .dropna()
+        .astype(str)
+        .map(str.strip)
+        .replace({"": None})
+        .dropna()
+        .unique()
+        .tolist()
+    )
+    vals = sorted(vals)
+    return [{"label": v, "value": v} for v in vals]
+
+
+def _filter_df(
+    df: pd.DataFrame,
+    start_date: str | None,
+    end_date: str | None,
+    acuity_values: list[str] | None,
+    nurse_units: list[str] | None,
+    encounter_type: str | None,
+    reg_type: str | None,
+    disch_dispo: str | None,
+) -> pd.DataFrame:
+    dff = df.copy()
+
+    if start_date:
+        dff = dff.loc[dff["ARRIVAL_TM"] >= pd.to_datetime(start_date)]
+    if end_date:
+        dff = dff.loc[dff["ARRIVAL_TM"] <= pd.to_datetime(end_date)]
+
+    if acuity_values and "ACUITY_NORM" in dff.columns:
+        dff = dff.loc[dff["ACUITY_NORM"].isin(acuity_values)]
+    if nurse_units and "NURSE_UNIT" in dff.columns:
+        dff = dff.loc[dff["NURSE_UNIT"].astype(str).str.strip().isin(nurse_units)]
+    if encounter_type and "ENCOUNTER_TYPE" in dff.columns:
+        dff = dff.loc[dff["ENCOUNTER_TYPE"].astype(str).str.strip().eq(encounter_type)]
+    if reg_type and "REG_TYPE_NORM" in dff.columns:
+        dff = dff.loc[dff["REG_TYPE_NORM"].astype(str).str.strip().eq(reg_type)]
+    if disch_dispo and CFG.disp_col in dff.columns:
+        dff = dff.loc[dff[CFG.disp_col].astype(str).str.strip().eq(disch_dispo)]
+
+    return dff
+
+
+def _strip_card(label: str, value: str) -> html.Div:
     return html.Div(
-        style={
-            'display': 'flex', 
-            'flexWrap': 'wrap', 
-            'justifyContent': 'space-between', 
-            'gap': '15px', 
-            'marginBottom': '20px',
-            'maxWidth': '1200px', 
-            'marginLeft': 'auto', 
-            'marginRight': 'auto'
-        },
+        className="strip-card",
         children=[
-            html.Div([
-                html.H3("Total Visits", style={'color': '#7f8c8d', 'fontWeight': 'bold', 'fontSize': '14px', 'marginBottom': '8px'}),
-                html.H2(f"{total_visits}", style={'color': '#3498db', 'margin': '0'})
-            ], style={'backgroundColor': 'white', 'padding': '15px', 'borderRadius': '8px', 'boxShadow': '0 2px 4px rgba(0,0,0,0.1)', 'flex': '1 1 150px', 'minWidth': '150px', 'textAlign': 'center'}),
-            html.Div([
-                html.H3("Avg LOS", style={'color': '#7f8c8d', 'fontWeight': 'bold', 'fontSize': '14px', 'marginBottom': '8px'}),
-                html.H2(f"{avg_los:.1f} min", style={'color': '#3498db', 'margin': '0'})
-            ], style={'backgroundColor': 'white', 'padding': '15px', 'borderRadius': '8px', 'boxShadow': '0 2px 4px rgba(0,0,0,0.1)', 'flex': '1 1 150px', 'minWidth': '150px', 'textAlign': 'center'}),
-            html.Div([
-                html.H3("Avg Door-to-Doc", style={'color': '#7f8c8d', 'fontWeight': 'bold', 'fontSize': '14px', 'marginBottom': '8px'}),
-                html.H2(f"{avg_door_to_doc:.1f} min", style={'color': '#3498db', 'margin': '0'})
-            ], style={'backgroundColor': 'white', 'padding': '15px', 'borderRadius': '8px', 'boxShadow': '0 2px 4px rgba(0,0,0,0.1)', 'flex': '1 1 150px', 'minWidth': '150px', 'textAlign': 'center'}),
-            html.Div([
-                html.H3("Avg Doc-to-Dispo", style={'color': '#7f8c8d', 'fontWeight': 'bold', 'fontSize': '14px', 'marginBottom': '8px'}),
-                html.H2(f"{avg_doc_to_dispo:.1f} min", style={'color': '#3498db', 'margin': '0'})
-            ], style={'backgroundColor': 'white', 'padding': '15px', 'borderRadius': '8px', 'boxShadow': '0 2px 4px rgba(0,0,0,0.1)', 'flex': '1 1 150px', 'minWidth': '150px', 'textAlign': 'center'}),
-            html.Div([
-                html.H3("Avg Boarding Time", style={'color': '#7f8c8d', 'fontWeight': 'bold', 'fontSize': '14px', 'marginBottom': '8px'}),
-                html.H2(f"{avg_boarding_time:.1f} min" if not pd.isna(avg_boarding_time) else "N/A", style={'color': '#3498db', 'margin': '0'})
-            ], style={'backgroundColor': 'white', 'padding': '15px', 'borderRadius': '8px', 'boxShadow': '0 2px 4px rgba(0,0,0,0.1)', 'flex': '1 1 150px', 'minWidth': '150px', 'textAlign': 'center'}),
-            html.Div([
-                html.H3("LWBS Rate", style={'color': '#7f8c8d', 'fontWeight': 'bold', 'fontSize': '14px', 'marginBottom': '8px'}),
-                html.H2(f"{lwbs_rate:.1f}%", style={'color': '#e74c3c', 'margin': '0'})
-            ], style={'backgroundColor': 'white', 'padding': '15px', 'borderRadius': '8px', 'boxShadow': '0 2px 4px rgba(0,0,0,0.1)', 'flex': '1 1 150px', 'minWidth': '150px', 'textAlign': 'center'}),
-            html.Div([
-                html.H3("72h Revisit Rate", style={'color': '#7f8c8d', 'fontWeight': 'bold', 'fontSize': '14px', 'marginBottom': '8px'}),
-                html.H2(f"{revisit_rate:.1f}%", style={'color': '#e74c3c', 'margin': '0'})
-            ], style={'backgroundColor': 'white', 'padding': '15px', 'borderRadius': '8px', 'boxShadow': '0 2px 4px rgba(0,0,0,0.1)', 'flex': '1 1 150px', 'minWidth': '150px', 'textAlign': 'center'})
-        ]
+            html.Div(label, className="strip-label"),
+            html.Div(value, className="strip-value"),
+        ],
     )
 
-# Layout with Tabs
+
+def _kpi_tile(title: str, big: str, sub: str) -> html.Div:
+    return html.Div(
+        className="kpi-tile",
+        children=[
+            html.Div(title, className="kpi-title"),
+            html.Div(big, className="kpi-number"),
+            html.Div(sub, className="kpi-sub"),
+        ],
+    )
+
+
+def _compute_kpis(dff: pd.DataFrame) -> dict[str, float]:
+    total = float(len(dff))
+    admitted_pct = (float(dff["IS_ADMITTED"].mean()) * 100) if total else float("nan")
+    lwbs_pct = (float(dff["IS_LWBS"].mean()) * 100) if total else float("nan")
+    return72_pct = (float(dff["real72hrRevisit"].mean()) * 100) if total else float("nan")
+
+    # performance thresholds (from screenshot)
+    tri_10_pct = (
+        float((dff["DOOR_TO_TRIAGE_MIN"] <= 10).mean()) * 100
+        if total and "DOOR_TO_TRIAGE_MIN" in dff.columns
+        else float("nan")
+    )
+    doc_30_pct = (
+        float((dff["DOOR_TO_DOC_MIN"] <= 30).mean()) * 100
+        if total and "DOOR_TO_DOC_MIN" in dff.columns
+        else float("nan")
+    )
+    board_240_pct = (
+        float((dff.loc[dff["IS_ADMITTED"], "BOARDING_TIME_MIN"] <= 240).mean()) * 100
+        if total and "BOARDING_TIME_MIN" in dff.columns and dff["IS_ADMITTED"].any()
+        else float("nan")
+    )
+
+    out: dict[str, float] = {
+        "total_visits": total,
+        "admitted_pct": admitted_pct,
+        "lwbs_pct": lwbs_pct,
+        "return72_pct": return72_pct,
+        "tri_10_pct": tri_10_pct,
+        "doc_30_pct": doc_30_pct,
+        "board_240_pct": board_240_pct,
+        # KPI tiles (median + avg)
+        "door_to_doc_med": float(dff["DOOR_TO_DOC_MIN"].median()) if total else float("nan"),
+        "door_to_doc_avg": float(dff["DOOR_TO_DOC_MIN"].mean()) if total else float("nan"),
+        "door_to_tri_med": float(dff["DOOR_TO_TRIAGE_MIN"].median()) if total else float("nan"),
+        "door_to_tri_avg": float(dff["DOOR_TO_TRIAGE_MIN"].mean()) if total else float("nan"),
+        "disch_time_med": float(dff["LOS_DISCH_MIN"].median()) if total else float("nan"),
+        "disch_time_avg": float(dff["LOS_DISCH_MIN"].mean()) if total else float("nan"),
+        "los_med_hr": float(dff["LOS_ALL_HR"].median()) if total else float("nan"),
+        "los_avg_hr": float(dff["LOS_ALL_HR"].mean()) if total else float("nan"),
+        "board_med_hr": float(dff["BOARDING_TIME_HR"].median()) if total else float("nan"),
+        "board_avg_hr": float(dff["BOARDING_TIME_HR"].mean()) if total else float("nan"),
+    }
+    return out
+
+
+def _monthly_summary(dff: pd.DataFrame) -> pd.DataFrame:
+    if dff.empty:
+        return pd.DataFrame(columns=["MONTH"])
+    g = dff.groupby("MONTH", as_index=False)
+    agg = g.agg(
+        door_to_tri_med=("DOOR_TO_TRIAGE_MIN", "median"),
+        door_to_doc_med=("DOOR_TO_DOC_MIN", "median"),
+        los_med_hr=("LOS_ALL_HR", "median"),
+        lwbs_rate=("IS_LWBS", "mean"),
+        return72_rate=("real72hrRevisit", "mean"),
+    )
+    agg["lwbs_rate"] = agg["lwbs_rate"] * 100
+    agg["return72_rate"] = agg["return72_rate"] * 100
+    return agg
+
+
+def _fig_monthly_trend(ms: pd.DataFrame) -> go.Figure:
+    if ms.empty or "MONTH" not in ms.columns:
+        return _empty_fig("Monthly Medians")
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(x=ms["MONTH"], y=ms["door_to_tri_med"], name="Median Door to Triage (min)", mode="lines+markers")
+    )
+    fig.add_trace(
+        go.Scatter(x=ms["MONTH"], y=ms["door_to_doc_med"], name="Median Door to Doctor (min)", mode="lines+markers")
+    )
+    fig.add_trace(go.Scatter(x=ms["MONTH"], y=ms["los_med_hr"], name="Median LOS (hr)", mode="lines+markers"))
+    fig.update_layout(
+        template="plotly_white",
+        margin=dict(l=10, r=10, t=40, b=10),
+        height=260,
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+    )
+    return fig
+
+
+def _fig_physician_counts(dff: pd.DataFrame) -> go.Figure:
+    col = "PRIMARY_PHYSICIAN"
+    if col not in dff.columns or dff.empty:
+        return _empty_fig("Primary Physician Pt Count")
+    top = dff[col].astype(str).str.strip().replace({"": None}).dropna().value_counts().head(12)
+    if top.empty:
+        return _empty_fig("Primary Physician Pt Count")
+    fig = px.bar(
+        top.sort_values(),
+        x=top.sort_values().values,
+        y=top.sort_values().index,
+        orientation="h",
+        labels={"x": "Patients", "y": ""},
+    )
+    fig.update_layout(
+        template="plotly_white",
+        margin=dict(l=10, r=10, t=30, b=10),
+        height=260,
+    )
+    fig.update_traces(marker_color="#2563eb")
+    return fig
+
+
+def _fig_reg_type(dff: pd.DataFrame) -> go.Figure:
+    col = "REG_TYPE_NORM"
+    if col not in dff.columns or dff.empty:
+        return _empty_fig("% Reg Type")
+    vc = dff[col].astype(str).str.strip().replace({"": None}).dropna().value_counts()
+    if vc.empty:
+        return _empty_fig("% Reg Type")
+    pct = (vc / vc.sum() * 100).round(2)
+    pct = pct.head(12)
+    fig = px.bar(
+        pct.sort_values(ascending=True),
+        x=pct.sort_values(ascending=True).values,
+        y=pct.sort_values(ascending=True).index,
+        orientation="h",
+        labels={"x": "%", "y": ""},
+    )
+    fig.update_layout(template="plotly_white", margin=dict(l=10, r=10, t=30, b=10), height=260)
+    fig.update_traces(marker_color="#0ea5e9")
+    return fig
+
+
+def _fig_lwbs_return(ms: pd.DataFrame) -> go.Figure:
+    if ms.empty or "MONTH" not in ms.columns:
+        return _empty_fig("Monthly LWBS, 72 Hours Return")
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=ms["MONTH"], y=ms["lwbs_rate"], name="LWBS Rate", mode="lines+markers"))
+    fig.add_trace(go.Scatter(x=ms["MONTH"], y=ms["return72_rate"], name="72h Return Rate", mode="lines+markers"))
+    fig.update_layout(
+        template="plotly_white",
+        margin=dict(l=10, r=10, t=40, b=10),
+        height=260,
+        yaxis_title="%",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+    )
+    return fig
+
+
+app = dash.Dash(__name__, suppress_callback_exceptions=True)
+app.title = "ED Performance Dashboard"
+
+acuity_options = _options_from_col(DF, "ACUITY_NORM")
+nurse_unit_options = _options_from_col(DF, "NURSE_UNIT")
+encounter_type_options = _options_from_col(DF, "ENCOUNTER_TYPE")
+reg_type_options = _options_from_col(DF, "REG_TYPE_NORM")
+dispo_options = _options_from_col(DF, CFG.disp_col)
+
+
 app.layout = html.Div(
-    style={'backgroundColor': '#f5f6f5', 'fontFamily': 'Arial', 'padding': '20px'},
+    className="page",
     children=[
-        html.H1("KFSHRC-R Emergency Department Dashboard", 
-                style={'textAlign': 'center', 'color': '#2c3e50', 'marginBottom': '20px'}),
-
-        # Date Picker
-        html.Div([
-            dcc.DatePickerRange(
-                id='date-picker',
-                min_date_allowed=sample_data['date'].min(),
-                max_date_allowed=sample_data['date'].max(),
-                initial_visible_month=sample_data['date'].max(),
-                start_date=sample_data['date'].min(),
-                end_date=sample_data['date'].max()
-            )
-        ], style={'marginBottom': '20px', 'textAlign': 'center'}),
-
-        # Tabs
-        dcc.Tabs(id='tabs', value='overall', children=[
-            # Tab 1: Overall ED
-            dcc.Tab(label='Overall ED', value='overall', children=[
-                html.Div(id='overall-kpis'),
-                dash_table.DataTable(
-                    id='data-table',
-                    columns=[
-                        {'name': 'Date', 'id': 'date'},
-                        {'name': 'Zone', 'id': 'zone'},
-                        {'name': 'Acuity', 'id': 'acuity'},
-                        {'name': 'Disposition', 'id': 'disposition'},
-                        {'name': 'LOS (min)', 'id': 'length_of_stay'},
-                        {'name': 'Door-to-Doc (min)', 'id': 'door_to_doc'},
-                        {'name': 'Doc-to-Dispo (min)', 'id': 'doc_to_dispo'},
-                        {'name': 'Boarding Time (min)', 'id': 'boarding_time'},
-                        {'name': 'LWBS', 'id': 'lwbs'},
-                        {'name': '72h Revisit', 'id': 'revisit_72h'}
+        html.Div(
+            className="header-row",
+            children=[
+                html.Div("ED Performance Dashboard", className="title"),
+            ],
+        ),
+        html.Div(id="top-strip", className="strip"),
+        html.Div(
+            className="filter-ribbon",
+            children=[
+                html.Div(
+                    className="filters-grid",
+                    children=[
+                        html.Div(
+                            className="filter-box",
+                            children=[
+                                html.Div("Arrival Date", className="filter-label"),
+                                dcc.DatePickerRange(
+                                    id="date-picker",
+                                    min_date_allowed=DF["ARRIVAL_TM"].min(),
+                                    max_date_allowed=DF["ARRIVAL_TM"].max(),
+                                    start_date=DF["ARRIVAL_TM"].min(),
+                                    end_date=DF["ARRIVAL_TM"].max(),
+                                    display_format="M/D/YYYY",
+                                ),
+                            ],
+                        ),
+                        html.Div(
+                            className="filter-box",
+                            children=[
+                                html.Div("Acuity Level", className="filter-label"),
+                                dcc.Dropdown(
+                                    id="acuity-filter",
+                                    options=acuity_options,
+                                    value=[],
+                                    multi=True,
+                                    placeholder="Multiple selections",
+                                    clearable=True,
+                                ),
+                            ],
+                        ),
+                        html.Div(
+                            className="filter-box",
+                            children=[
+                                html.Div("Nurse Unit", className="filter-label"),
+                                dcc.Dropdown(
+                                    id="nurse-unit-filter",
+                                    options=nurse_unit_options,
+                                    value=[],
+                                    multi=True,
+                                    placeholder="Multiple selections",
+                                    clearable=True,
+                                ),
+                            ],
+                        ),
+                        html.Div(
+                            className="filter-box",
+                            children=[
+                                html.Div("Encounter Type", className="filter-label"),
+                                dcc.Dropdown(
+                                    id="encounter-filter",
+                                    options=encounter_type_options,
+                                    value=None,
+                                    multi=False,
+                                    placeholder="All",
+                                    clearable=True,
+                                ),
+                            ],
+                        ),
+                        html.Div(
+                            className="filter-box",
+                            children=[
+                                html.Div("Reg Type", className="filter-label"),
+                                dcc.Dropdown(
+                                    id="regtype-filter",
+                                    options=reg_type_options,
+                                    value=None,
+                                    multi=False,
+                                    placeholder="All",
+                                    clearable=True,
+                                ),
+                            ],
+                        ),
+                        html.Div(
+                            className="filter-box",
+                            children=[
+                                html.Div("Discharge Dispo", className="filter-label"),
+                                dcc.Dropdown(
+                                    id="dispo-filter",
+                                    options=dispo_options,
+                                    value=None,
+                                    multi=False,
+                                    placeholder="All",
+                                    clearable=True,
+                                ),
+                            ],
+                        ),
                     ],
-                    style_table={'overflowX': 'auto'},
-                    virtualization=True,
-                    page_size=10
                 )
-            ]),
-
-            # Tab 2: Zones
-            dcc.Tab(label='Zones', value='zones', children=[
-                html.Div([
-                    dcc.Dropdown(
-                        id='zone-dropdown',
-                        options=[{'label': zone, 'value': zone} for zone in zones],
-                        value=zones[0],  # Default to first zone
-                        style={'width': '50%', 'margin': '0 auto 20px auto'}
-                    ),
-                    html.Div(id='zone-kpis'),
-                    dcc.Graph(id='zone-graph')
-                ], style={'maxWidth': '1200px', 'marginLeft': 'auto', 'marginRight': 'auto'})
-            ]),
-
-            # Tab 3: Acuity
-            dcc.Tab(label='Acuity', value='acuity', children=[
-                html.Div([
-                    dcc.Dropdown(
-                        id='acuity-dropdown',
-                        options=[{'label': acuity, 'value': acuity} for acuity in acuities],
-                        value=acuities[0],  # Default to first acuity
-                        style={'width': '50%', 'margin': '0 auto 20px auto'}
-                    ),
-                    html.Div(id='acuity-kpis'),
-                    dcc.Graph(id='acuity-graph')
-                ], style={'maxWidth': '1200px', 'marginLeft': 'auto', 'marginRight': 'auto'})
-            ]),
-
-            # Tab 4: Disposition
-            dcc.Tab(label='Disposition', value='disposition', children=[
-                html.Div([
-                    dcc.Dropdown(
-                        id='disposition-dropdown',
-                        options=[{'label': disp, 'value': disp} for disp in dispositions],
-                        value=dispositions[0],  # Default to first disposition
-                        style={'width': '50%', 'margin': '0 auto 20px auto'}
-                    ),
-                    html.Div(id='disposition-kpis'),
-                    dcc.Graph(id='disposition-graph')
-                ], style={'maxWidth': '1200px', 'marginLeft': 'auto', 'marginRight': 'auto'})
-            ]),
-
-            # Tab 5: Demand Prediction
-            dcc.Tab(label='Demand Prediction', value='demand', children=[
-                html.Div([
-                    html.H2("Demand Prediction (Hourly)", style={'textAlign': 'center', 'color': '#2c3e50'}),
-                    dcc.Graph(id='demand-prediction')
-                ], style={'maxWidth': '1200px', 'marginLeft': 'auto', 'marginRight': 'auto'})
-            ])
-        ])
-    ]
+            ],
+        ),
+        html.Div(
+            className="kpis",
+            children=[
+                html.Div(id="kpi-tiles", className="kpi-grid"),
+            ],
+        ),
+        html.Div(
+            className="charts-grid",
+            children=[
+                html.Div(
+                    className="card trend",
+                    children=[
+                        html.Div("Monthly Medians", className="card-title"),
+                        dcc.Graph(id="monthly-trend", config={"displayModeBar": False}),
+                    ],
+                ),
+                html.Div(
+                    className="card physician",
+                    children=[
+                        html.Div("Primary Physician Pt Count", className="card-title"),
+                        dcc.Graph(id="physician-count", config={"displayModeBar": False}),
+                    ],
+                ),
+                html.Div(
+                    className="card reg",
+                    children=[
+                        html.Div("% Reg Type", className="card-title"),
+                        dcc.Graph(id="regtype-chart", config={"displayModeBar": False}),
+                    ],
+                ),
+                html.Div(
+                    className="card lwbs",
+                    children=[
+                        html.Div("Monthly LWBS, 72 Hours Return", className="card-title"),
+                        dcc.Graph(id="lwbs-return", config={"displayModeBar": False}),
+                    ],
+                ),
+            ],
+        ),
+    ],
 )
 
-# Callback to update all components
+
 @app.callback(
-    [Output('overall-kpis', 'children'),
-     Output('zone-kpis', 'children'),
-     Output('zone-graph', 'figure'),
-     Output('acuity-kpis', 'children'),
-     Output('acuity-graph', 'figure'),
-     Output('disposition-kpis', 'children'),
-     Output('disposition-graph', 'figure'),
-     Output('demand-prediction', 'figure'),
-     Output('data-table', 'data')],
-    [Input('date-picker', 'start_date'),
-     Input('date-picker', 'end_date'),
-     Input('zone-dropdown', 'value'),
-     Input('acuity-dropdown', 'value'),
-     Input('disposition-dropdown', 'value')]
+    [
+        Output("top-strip", "children"),
+        Output("kpi-tiles", "children"),
+        Output("monthly-trend", "figure"),
+        Output("physician-count", "figure"),
+        Output("regtype-chart", "figure"),
+        Output("lwbs-return", "figure"),
+    ],
+    [
+        Input("date-picker", "start_date"),
+        Input("date-picker", "end_date"),
+        Input("acuity-filter", "value"),
+        Input("nurse-unit-filter", "value"),
+        Input("encounter-filter", "value"),
+        Input("regtype-filter", "value"),
+        Input("dispo-filter", "value"),
+    ],
 )
-def update_dashboard(start_date, end_date, selected_zone, selected_acuity, selected_disposition):
-    # Filter data by date range
-    filtered_data = sample_data[
-        (sample_data['date'] >= start_date) & 
-        (sample_data['date'] <= end_date)
+def update_dashboard(
+    start_date: str | None,
+    end_date: str | None,
+    acuity_values: list[str] | None,
+    nurse_units: list[str] | None,
+    encounter_type: str | None,
+    reg_type: str | None,
+    disch_dispo: str | None,
+):
+    dff = _filter_df(
+        DF,
+        start_date=start_date,
+        end_date=end_date,
+        acuity_values=acuity_values,
+        nurse_units=nurse_units,
+        encounter_type=encounter_type,
+        reg_type=reg_type,
+        disch_dispo=disch_dispo,
+    )
+
+    k = _compute_kpis(dff)
+
+    strip = [
+        _strip_card("# of Visits", _fmt_int(k["total_visits"])),
+        _strip_card("Tri ≤ 10 Min", _fmt_pct(k["tri_10_pct"], 1)),
+        _strip_card("Seen ≤ 30 Min", _fmt_pct(k["doc_30_pct"], 1)),
+        _strip_card("Boarding ≤ 240 Min", _fmt_pct(k["board_240_pct"], 1)),
+        _strip_card("% admitted", _fmt_pct(k["admitted_pct"], 2)),
+        _strip_card("% LWBS", _fmt_pct(k["lwbs_pct"], 2)),
+        _strip_card("72 Hr Return", _fmt_pct(k["return72_pct"], 2)),
     ]
 
-    # Overall ED KPIs
-    overall_visits = len(filtered_data)
-    overall_los = filtered_data['length_of_stay'].mean()
-    overall_door_to_doc = filtered_data['door_to_doc'].mean()
-    overall_doc_to_dispo = filtered_data['doc_to_dispo'].mean()
-    overall_boarding_time = filtered_data[filtered_data['boarding_time'] > 0]['boarding_time'].mean()
-    overall_lwbs_rate = filtered_data['lwbs'].mean() * 100
-    overall_revisit_rate = filtered_data['revisit_72h'].mean() * 100
-    overall_kpis = create_kpi_boxes(overall_visits, overall_los, overall_door_to_doc, overall_doc_to_dispo, 
-                                    overall_boarding_time, overall_lwbs_rate, overall_revisit_rate)
+    tiles = [
+        _kpi_tile("Door to Doc (Med) (Min)", _fmt_num(k["door_to_doc_med"], 2), f"AVG: {_fmt_num(k['door_to_doc_avg'], 2)}"),
+        _kpi_tile("Door to Tri (Med) (Min)", _fmt_num(k["door_to_tri_med"], 2), f"AVG: {_fmt_num(k['door_to_tri_avg'], 2)}"),
+        _kpi_tile("Disch. Time (Med) (Min)", _fmt_num(k["disch_time_med"], 2), f"AVG: {_fmt_num(k['disch_time_avg'], 2)}"),
+        _kpi_tile("LOS (Med) (Hour)", _fmt_num(k["los_med_hr"], 2), f"AVG: {_fmt_num(k['los_avg_hr'], 2)}"),
+        _kpi_tile("Boarding Time (Med) (Hour)", _fmt_num(k["board_med_hr"], 2), f"AVG: {_fmt_num(k['board_avg_hr'], 2)}"),
+    ]
 
-    # Zone KPIs and Graph
-    zone_data = filtered_data[filtered_data['zone'] == selected_zone]
-    zone_visits = len(zone_data)
-    zone_los = zone_data['length_of_stay'].mean()
-    zone_door_to_doc = zone_data['door_to_doc'].mean()
-    zone_doc_to_dispo = zone_data['doc_to_dispo'].mean()
-    zone_boarding_time = zone_data[zone_data['boarding_time'] > 0]['boarding_time'].mean()
-    zone_lwbs_rate = zone_data['lwbs'].mean() * 100
-    zone_revisit_rate = zone_data['revisit_72h'].mean() * 100
-    zone_kpis = create_kpi_boxes(zone_visits, zone_los, zone_door_to_doc, zone_doc_to_dispo, 
-                                 zone_boarding_time, zone_lwbs_rate, zone_revisit_rate)
-    zone_stats = filtered_data.groupby('zone').agg({
-        'length_of_stay': 'mean',
-        'door_to_doc': 'mean',
-        'doc_to_dispo': 'mean',
-        'boarding_time': lambda x: x[x > 0].mean(),
-        'lwbs': 'mean',
-        'revisit_72h': 'mean'
-    }).reset_index()
-    zone_fig = go.Figure(data=[
-        go.Bar(x=zone_stats['zone'], y=zone_stats['length_of_stay'], name='Avg LOS', marker_color='#3498db'),
-        go.Bar(x=zone_stats['zone'], y=zone_stats['door_to_doc'], name='Avg Door-to-Doc', marker_color='#2ecc71'),
-        go.Bar(x=zone_stats['zone'], y=zone_stats['doc_to_dispo'], name='Avg Doc-to-Dispo', marker_color='#ffce56'),
-        go.Bar(x=zone_stats['zone'], y=zone_stats['boarding_time'], name='Avg Boarding Time', marker_color='#9966ff')
-    ]).update_layout(
-        title='KPIs Across Zones', title_x=0.5, template='plotly_white', yaxis_title="Minutes", 
-        barmode='group', plot_bgcolor='rgba(0,0,0,0)',
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5)
+    ms = _monthly_summary(dff)
+    return (
+        strip,
+        tiles,
+        _fig_monthly_trend(ms),
+        _fig_physician_counts(dff),
+        _fig_reg_type(dff),
+        _fig_lwbs_return(ms),
     )
 
-    # Acuity KPIs and Graph
-    acuity_data = filtered_data[filtered_data['acuity'] == selected_acuity]
-    acuity_visits = len(acuity_data)
-    acuity_los = acuity_data['length_of_stay'].mean()
-    acuity_door_to_doc = acuity_data['door_to_doc'].mean()
-    acuity_doc_to_dispo = acuity_data['doc_to_dispo'].mean()
-    acuity_boarding_time = acuity_data[acuity_data['boarding_time'] > 0]['boarding_time'].mean()
-    acuity_lwbs_rate = acuity_data['lwbs'].mean() * 100
-    acuity_revisit_rate = acuity_data['revisit_72h'].mean() * 100
-    acuity_kpis = create_kpi_boxes(acuity_visits, acuity_los, acuity_door_to_doc, acuity_doc_to_dispo, 
-                                   acuity_boarding_time, acuity_lwbs_rate, acuity_revisit_rate)
-    acuity_stats = filtered_data.groupby('acuity').agg({
-        'length_of_stay': 'mean',
-        'door_to_doc': 'mean',
-        'doc_to_dispo': 'mean',
-        'boarding_time': lambda x: x[x > 0].mean(),
-        'lwbs': 'mean',
-        'revisit_72h': 'mean'
-    }).reset_index()
-    acuity_fig = go.Figure(data=[
-        go.Bar(x=acuity_stats['acuity'], y=acuity_stats['length_of_stay'], name='Avg LOS', marker_color='#3498db'),
-        go.Bar(x=acuity_stats['acuity'], y=acuity_stats['door_to_doc'], name='Avg Door-to-Doc', marker_color='#2ecc71'),
-        go.Bar(x=acuity_stats['acuity'], y=acuity_stats['doc_to_dispo'], name='Avg Doc-to-Dispo', marker_color='#ffce56'),
-        go.Bar(x=acuity_stats['acuity'], y=acuity_stats['boarding_time'], name='Avg Boarding Time', marker_color='#9966ff')
-    ]).update_layout(
-        title='KPIs Across Acuity Levels', title_x=0.5, template='plotly_white', yaxis_title="Minutes", 
-        barmode='group', plot_bgcolor='rgba(0,0,0,0)',
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5)
-    )
 
-    # Disposition KPIs and Graph
-    disposition_data = filtered_data[filtered_data['disposition'] == selected_disposition]
-    disposition_visits = len(disposition_data)
-    disposition_los = disposition_data['length_of_stay'].mean()
-    disposition_door_to_doc = disposition_data['door_to_doc'].mean()
-    disposition_doc_to_dispo = disposition_data['doc_to_dispo'].mean()
-    disposition_boarding_time = disposition_data[disposition_data['boarding_time'] > 0]['boarding_time'].mean()
-    disposition_lwbs_rate = disposition_data['lwbs'].mean() * 100
-    disposition_revisit_rate = disposition_data['revisit_72h'].mean() * 100
-    disposition_kpis = create_kpi_boxes(disposition_visits, disposition_los, disposition_door_to_doc, disposition_doc_to_dispo, 
-                                        disposition_boarding_time, disposition_lwbs_rate, disposition_revisit_rate)
-    disposition_stats = filtered_data.groupby('disposition').agg({
-        'length_of_stay': 'mean',
-        'door_to_doc': 'mean',
-        'doc_to_dispo': 'mean',
-        'boarding_time': lambda x: x[x > 0].mean(),
-        'lwbs': 'mean',
-        'revisit_72h': 'mean'
-    }).reset_index()
-    disposition_fig = go.Figure(data=[
-        go.Bar(x=disposition_stats['disposition'], y=disposition_stats['length_of_stay'], name='Avg LOS', marker_color='#3498db'),
-        go.Bar(x=disposition_stats['disposition'], y=disposition_stats['door_to_doc'], name='Avg Door-to-Doc', marker_color='#2ecc71'),
-        go.Bar(x=disposition_stats['disposition'], y=disposition_stats['doc_to_dispo'], name='Avg Doc-to-Dispo', marker_color='#ffce56'),
-        go.Bar(x=disposition_stats['disposition'], y=disposition_stats['boarding_time'], name='Avg Boarding Time', marker_color='#9966ff')
-    ]).update_layout(
-        title='KPIs Across Dispositions', title_x=0.5, template='plotly_white', yaxis_title="Minutes", 
-        barmode='group', plot_bgcolor='rgba(0,0,0,0)',
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5)
-    )
-
-    # Demand Prediction (Separate Tab)
-    hourly_visits = filtered_data.groupby(pd.Grouper(key='date', freq='H')).size().reset_index(name='count')
-    demand_fig = px.line(hourly_visits, x='date', y='count', title='Hourly ED Visits', 
-                         template='plotly_white', line_shape='linear', color_discrete_sequence=['#3498db'])\
-        .update_layout(yaxis_title="Number of Visits", xaxis_title="", plot_bgcolor='rgba(0,0,0,0)')
-
-    # Table Data (Overall ED only)
-    table_data = filtered_data.to_dict('records')
-
-    return (overall_kpis, zone_kpis, zone_fig, acuity_kpis, acuity_fig, disposition_kpis, disposition_fig, demand_fig, table_data)
-
-# Run the app
-if __name__ == '__main__':
-    app.run_server(debug=True, port=8051)  # Using port 8051 to avoid conflicts
-
-
-# In[ ]:
+if __name__ == "__main__":
+    app.run_server(debug=True, port=8051)
 
 
 
